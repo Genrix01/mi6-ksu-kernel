@@ -392,6 +392,34 @@ def patch_sukisu_44(ksudir: str):
         "#if defined(CONFIG_SECURITY) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)\nDEFINE_MEMBER(task_struct, security)",
         "guard task_struct.security on 4.4",
     )
+    # Keep init -> /data/adb/ksud root escape active after first zygote stops ksu_execveat_hook,
+    # otherwise `ksud services` (module service.sh) and `ksud boot-completed` fail with EACCES (exit 127)
+    # on Android 15 + Linux 4.4 non-SUSFS builds.
+    patch_file(
+        os.path.join(ksudir, "kernel/feature/sucompat.c"),
+        "ksu_execveat_post_zygote_init_ksud",
+        """    if (unlikely(ksu_execveat_hook)) {
+        return ksu_handle_execveat_ksud(fd, filename_ptr, argv, envp, flags);
+    }
+
+    return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp, flags);""",
+        """    if (unlikely(ksu_execveat_hook)) {
+        return ksu_handle_execveat_ksud(fd, filename_ptr, argv, envp, flags);
+    }
+
+    /* ksu_execveat_post_zygote_init_ksud: keep init executing /data/adb/ksud working for services & boot-completed */
+    if (unlikely(current_uid().val == 0 && current->pid != 1 &&
+                 filename_ptr && *filename_ptr && !IS_ERR(*filename_ptr) &&
+                 is_init(get_current_cred()) &&
+                 strcmp((*filename_ptr)->name, KSUD_PATH) == 0)) {
+        pr_info("ksud: escape to root for init executing ksud: %d\\n", current->pid);
+        escape_to_root_for_init();
+        return 0;
+    }
+
+    return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp, flags);""",
+        "keep init->ksud root escape active for services & boot-completed",
+    )
 
 
 if __name__ == "__main__":
