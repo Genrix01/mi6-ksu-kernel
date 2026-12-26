@@ -1,0 +1,124 @@
+name: Build Clean SukiSU-Nova Kernel for Mi 6 (LineageOS 22.2)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      lineage_date:
+        description: "LineageOS 22.2 official build date (YYYYMMDD)"
+        required: true
+        default: "20261225"
+      boot_sha256:
+        description: "Expected SHA256 of official LineageOS boot.img (leave empty to skip check)"
+        required: false
+        default: "a0e475af74aafde879dccb92761997acc153fa44d4358e2490b1a29292dcf9ae"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout workflow & scripts
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies (Clang 14 + ARM64/ARM32 cross toolchain)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio python3 \
+            clang-14 llvm-14 lld-14 \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            curl git xz-utils
+
+      - name: Download & verify official LineageOS 22.2 boot.img
+        env:
+          LOS_DATE: ${{ github.event.inputs.lineage_date || '20261225' }}
+          BOOT_SHA256: ${{ github.event.inputs.boot_sha256 || 'a0e475af74aafde879dccb92761997acc153fa44d4358e2490b1a29292dcf9ae' }}
+        run: |
+          mkdir -p work
+          URL="https://mirrorbits.lineageos.org/full/sagit/${LOS_DATE}/boot.img"
+          echo "Downloading official boot.img from ${URL}"
+          curl -fL --retry 3 -o work/stock_boot.img "${URL}"
+          GOT=$(sha256sum work/stock_boot.img | awk '{print $1}')
+          echo "Downloaded boot.img SHA256=${GOT}"
+          if [ -n "${BOOT_SHA256}" ] && [ "${GOT}" != "${BOOT_SHA256}" ]; then
+            echo "ERROR: Official boot.img SHA256 mismatch!"
+            exit 1
+          fi
+
+      - name: Clone official LineageOS 22.2 msm8998 kernel & SukiSU-Nova (builtin)
+        run: |
+          git clone --depth=1 -b lineage-22.2 https://github.com/LineageOS/android_kernel_xiaomi_msm8998.git work/kernel
+          git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git work/kernel/KernelSU
+          cd work/kernel/drivers
+          ln -sf ../KernelSU/kernel kernelsu
+          grep -q "kernelsu" Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> Makefile
+          grep -q 'drivers/kernelsu/Kconfig' Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' Kconfig
+
+      - name: Apply transparent 4.4 KSU manual hook & compatibility patches
+        run: |
+          python3 scripts/patch_kernel_44_ksu.py work/kernel work/kernel/KernelSU
+
+      - name: Extract exact stock .config from official boot.img & enable SukiSU
+        run: |
+          mkdir -p work/out
+          python3 scripts/pack_boot.py --src work/stock_boot.img --extract-config work/out/.config
+          cd work/kernel
+          ./scripts/config --file ../out/.config \
+            -e KSU \
+            -e KSU_FEATURE_ADBROOT \
+            -d KSU_DEBUG \
+            -d KPM \
+            -d KSU_SUSFS \
+            -e KPROBES \
+            -e OVERLAY_FS
+
+      - name: Compile Linux 4.4.302 kernel with SukiSU-Nova
+        run: |
+          cd work/kernel
+          MK=(
+            O=../out
+            ARCH=arm64
+            CC=clang-14
+            LD=aarch64-linux-gnu-ld
+            AR=llvm-ar-14
+            NM=llvm-nm-14
+            OBJCOPY=llvm-objcopy-14
+            OBJDUMP=llvm-objdump-14
+            STRIP=llvm-strip-14
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            HOSTCC=gcc
+            HOSTCXX=g++
+            HOSTCFLAGS=-fcommon
+            KBUILD_BUILD_USER=builder
+            KBUILD_BUILD_HOST=localhost
+            KCFLAGS=-Wno-error
+            LOCALVERSION=
+          )
+          make "${MK[@]}" olddefconfig
+          grep -E "^CONFIG_(KSU|KSU_FEATURE_ADBROOT|QCA_CLD_WLAN|QPNP_SMB2|FINGERPRINT_GOODIX_TA|FINGERPRINT_FPC1268_TEE|NFC_NQ|LEDS_QPNP_HAPTICS|LOCALVERSION)=" ../out/.config || true
+          make "${MK[@]}" -j"$(nproc)" Image.gz
+          ls -lh ../out/arch/arm64/boot/Image.gz
+
+      - name: Repack into official boot.img (preserving all 3 stock DTBs & ramdisk)
+        env:
+          LOS_DATE: ${{ github.event.inputs.lineage_date || '20261225' }}
+        run: |
+          mkdir -p dist
+          OUT_IMG="dist/boot_sagit_los222_${LOS_DATE}_sukisu_nova.img"
+          python3 scripts/pack_boot.py \
+            --src work/stock_boot.img \
+            --kernel-gz work/out/arch/arm64/boot/Image.gz \
+            --out "${OUT_IMG}"
+          (cd dist && sha256sum *.img > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload compiled boot image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sagit-los222-sukisu-boot
+          path: dist/
+          retention-days: 30
