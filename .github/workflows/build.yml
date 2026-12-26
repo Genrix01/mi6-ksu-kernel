@@ -104,9 +104,9 @@ jobs:
           )
           make "${MK[@]}" olddefconfig 2>&1 | tee ../build.log
           grep -E "^CONFIG_(KSU|KSU_FEATURE_ADBROOT|QCA_CLD_WLAN|QPNP_SMB2|FINGERPRINT_GOODIX_TA|FINGERPRINT_FPC1268_TEE|NFC_NQ|LEDS_QPNP_HAPTICS|LOCALVERSION)=" ../out/.config || true
-          echo "=== Fast pre-check: generate init/selinux headers & compile drivers/kernelsu/ ==="
+          echo "=== Fast pre-check: build init/ + security/selinux/ then drivers/kernelsu/ ==="
           make "${MK[@]}" prepare scripts 2>&1 | tee -a ../build.log
-          make "${MK[@]}" init/version.o security/selinux/flask.h security/selinux/av_permissions.h 2>&1 | tee -a ../build.log
+          make "${MK[@]}" -j"$(nproc)" init/ security/selinux/ 2>&1 | tee -a ../build.log
           make "${MK[@]}" drivers/kernelsu/ 2>&1 | tee -a ../build.log
           echo "=== Pre-check PASSED! Compiling full Image.gz ==="
           make "${MK[@]}" -j"$(nproc)" Image.gz 2>&1 | tee -a ../build.log
