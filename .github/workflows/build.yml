@@ -14,6 +14,9 @@ on:
         required: false
         default: "a0e475af74aafde879dccb92761997acc153fa44d4358e2490b1a29292dcf9ae"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -76,6 +79,7 @@ jobs:
 
       - name: Compile Linux 4.4.302 kernel with SukiSU-Nova
         run: |
+          set -o pipefail
           cd work/kernel
           MK=(
             O=../out
@@ -98,13 +102,14 @@ jobs:
             KCFLAGS=-Wno-error
             LOCALVERSION=
           )
-          make "${MK[@]}" olddefconfig
+          make "${MK[@]}" olddefconfig 2>&1 | tee ../build.log
           grep -E "^CONFIG_(KSU|KSU_FEATURE_ADBROOT|QCA_CLD_WLAN|QPNP_SMB2|FINGERPRINT_GOODIX_TA|FINGERPRINT_FPC1268_TEE|NFC_NQ|LEDS_QPNP_HAPTICS|LOCALVERSION)=" ../out/.config || true
-          echo "=== Fast pre-check: compile drivers/kernelsu/ first ==="
-          make "${MK[@]}" prepare scripts
-          make "${MK[@]}" drivers/kernelsu/
-          echo "=== Pre-check passed! Compiling full Image.gz ==="
-          make "${MK[@]}" -j"$(nproc)" Image.gz
+          echo "=== Fast pre-check: generate selinux headers & compile drivers/kernelsu/ ==="
+          make "${MK[@]}" prepare scripts 2>&1 | tee -a ../build.log
+          make "${MK[@]}" security/selinux/flask.h security/selinux/av_permissions.h 2>&1 | tee -a ../build.log
+          make "${MK[@]}" drivers/kernelsu/ 2>&1 | tee -a ../build.log
+          echo "=== Pre-check PASSED! Compiling full Image.gz ==="
+          make "${MK[@]}" -j"$(nproc)" Image.gz 2>&1 | tee -a ../build.log
           ls -lh ../out/arch/arm64/boot/Image.gz
 
       - name: Repack into official boot.img (preserving all 3 stock DTBs & ramdisk)
@@ -126,3 +131,26 @@ jobs:
           name: sagit-los222-sukisu-boot
           path: dist/
           retention-days: 30
+
+      - name: Publish GitHub Release for easy verified download
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOS_DATE: ${{ github.event.inputs.lineage_date || '20261225' }}
+        run: |
+          TAG="los222-${LOS_DATE}-r${{ github.run_number }}"
+          gh release create "${TAG}" dist/* \
+            --title "Mi 6 (sagit) LineageOS 22.2 (${LOS_DATE}) SukiSU-Nova Clean Kernel" \
+            --notes "Built cleanly from official LineageOS 22.2 msm8998 kernel + SukiSU-Nova (builtin), repacked with all 3 official DTBs and stock ramdisk."
+
+      - name: Publish build error tail on failure (no secrets, compile output only)
+        if: failure()
+        run: |
+          mkdir -p /tmp/errlog
+          tail -n 150 work/build.log > /tmp/errlog/error.txt 2>/dev/null || echo "No build.log" > /tmp/errlog/error.txt
+          cd /tmp/errlog
+          git init -b build-logs
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add error.txt
+          git commit -m "Run #${{ github.run_number }} compile error tail"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:build-logs
