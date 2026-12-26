@@ -358,6 +358,12 @@ def patch_sukisu_44(ksudir: str):
     # Minimal 4.4 compatibility fixes for SukiSU-Nova builtin branch
     patch_file_optional(
         os.path.join(ksudir, "kernel/kernel_compat.h"),
+        "#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)\n#define KSU_CAN_USE_KPM\n#endif",
+        "#if defined(CONFIG_KPM) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)\n#define KSU_CAN_USE_KPM\n#endif",
+        "disable KPM compile on 4.4 when CONFIG_KPM is off",
+    )
+    patch_file_optional(
+        os.path.join(ksudir, "kernel/kernel_compat.h"),
         "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0)",
         "/* 4.4 compat: kvcalloc exists since 4.18 */\n#ifndef kvcalloc\n#define kvcalloc(n, size, flags) kvmalloc((n) * (size), (flags) | __GFP_ZERO)\n#endif\n\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0)",
         "kvcalloc 4.4 compat",
