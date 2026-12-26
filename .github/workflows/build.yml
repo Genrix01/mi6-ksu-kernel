@@ -100,9 +100,9 @@ jobs:
           )
           make "${MK[@]}" olddefconfig
           grep -E "^CONFIG_(KSU|KSU_FEATURE_ADBROOT|QCA_CLD_WLAN|QPNP_SMB2|FINGERPRINT_GOODIX_TA|FINGERPRINT_FPC1268_TEE|NFC_NQ|LEDS_QPNP_HAPTICS|LOCALVERSION)=" ../out/.config || true
-          echo "=== Fast pre-check: compile drivers/kernelsu/ksu.o first ==="
+          echo "=== Fast pre-check: compile drivers/kernelsu/ first ==="
           make "${MK[@]}" prepare scripts
-          make "${MK[@]}" drivers/kernelsu/ksu.o
+          make "${MK[@]}" drivers/kernelsu/
           echo "=== Pre-check passed! Compiling full Image.gz ==="
           make "${MK[@]}" -j"$(nproc)" Image.gz
           ls -lh ../out/arch/arm64/boot/Image.gz
